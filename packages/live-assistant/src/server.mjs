@@ -38,6 +38,7 @@ const schemas = {
   "/api/live/open": z.strictObject({ sdp: z.string().min(1).max(65536), voice: voiceName.optional(), language: voiceLanguage.optional(), preview: z.boolean().default(false) })
     .refine((data) => data.preview || !data.language, "language only applies to a voice preview"),
   "/api/live/preview": z.strictObject({}),
+  "/api/live/ready": z.strictObject({}),
   "/api/settings": z.strictObject({ values: settingsPatch }),
   "/api/live/close": z.strictObject({}),
   "/api/live/mute": z.strictObject({ muted: z.boolean() }),
@@ -344,7 +345,12 @@ async function serve({
             setTimeout(() => { if (live.diagnostics().sessionId === sessionId) void live.close().catch(() => {}); }, previewLimit).unref();
             break;
           }
-          result = await live.open({ sdp: data.sdp }, { voice: data.voice }); await assistant.sync(); await assistant.observe(assistant.focused); break;
+          result = await live.open({ sdp: data.sdp }, { voice: data.voice }); break;
+        case "/api/live/ready":
+          // Called once the page's media is connected. Live injects context on the audio it receives, so sending it before
+          // the SDP answer reaches the page would wait for media that cannot start until the session expires.
+          if (!assistant.active()) throw Object.assign(new Error("No voice conversation is connected"), { status: 409 });
+          await assistant.sync(); await assistant.observe(assistant.focused); break;
         case "/api/live/preview": {
           // Called once the page's preview connection is up; the page closes it after the sample has played.
           const current = live.diagnostics();

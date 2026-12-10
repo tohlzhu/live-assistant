@@ -101,6 +101,8 @@ sequenceDiagram
   L-->>S: session id + SDP answer
   S->>L: Sideband WS attach
   S-->>B: SDP answer（音频直连 Foundry）
+  B->>S: /api/live/ready（媒体已连接）
+  S->>L: thinking.append（session 目录 + 状态）
   L-->>S: 转写 / session.delegation.created
   S->>I: 对话 + session 目录 + 待决提案
   I-->>S: 一个结构化意图 JSON
@@ -108,9 +110,9 @@ sequenceDiagram
   S->>L: commentary/thinking.append（“N. 等待决定”）
 ```
 
-- **Live**（`live.mjs`）：创建 POST 不是幂等的，超时或无法解析的响应记为 `uncertain`，阻止自动重建；记录状态为 `closed / creating / active / uncertain`，保存在 `live.json`。后端重启时，已知 session ID 的活跃会话通过重新附着来关闭，而不是新建。上下文通过 commentary 通道注入；静音或 silent 时走 thinking 通道。Provider 的 `error` 事件不带命令 ID，控制命令串行发送，所以它只让正在等待回执的那条命令失败，并连同 code 和命令类型发布；没有在途命令时只报告、不让任何东西失败。用户话轮（utterance）在委派后另起；转写时间戳单调前进时，停顿 ≥1.5 秒也另起；没有时间戳或时间基准回退（每段从 0 计）时，改以委派和助手回复为边界。utteranceId 单调递增，压缩和重连都不复用。用量按 UTC 月份记录秒数和连接次数，只用于显示，没有上限；跨月会话只计入开始的月份。
+- **Live**（`live.mjs`）：创建 POST 不是幂等的，超时或无法解析的响应记为 `uncertain`，阻止自动重建；记录状态为 `closed / creating / active / uncertain`，保存在 `live.json`。后端重启时，已知 session ID 的活跃会话通过重新附着来关闭，而不是新建。上下文通过 commentary 通道注入；静音或 silent 时走 thinking 通道。Live 按收到的音频时间线注入 append，只在 WebRTC 音频流动后才回执（不发包的空闲连接永远完成不了），所以 `/api/live/open` 只返回 SDP answer、不注入任何内容；页面在连接变为 `connected` 后调用 `/api/live/ready`，此时才发送 session 目录、状态和当前会话。Provider 的 `error` 事件不带命令 ID，控制命令串行发送，所以它只让正在等待回执的那条命令失败，并连同 code 和命令类型发布；没有在途命令时只报告、不让任何东西失败。关闭会放弃待回执的 append（其调用方会得知结果未知），provider 随后在 `session.closed` 之前报告 `context_injection_incomplete`，这是预期行为，既不让关闭失败，也不记为会话错误。用户话轮（utterance）在委派后另起；转写时间戳单调前进时，停顿 ≥1.5 秒也另起；没有时间戳或时间基准回退（每段从 0 计）时，改以委派和助手回复为边界。utteranceId 单调递增，压缩和重连都不复用。用量按 UTC 月份记录秒数和连接次数，只用于显示，没有上限；跨月会话只计入开始的月份。
 - **解释器**：意图模型（默认 `gpt-6.1-sol`，`reasoning.effort` 默认 `low`）的 Responses 请求，无工具、严格 JSON schema，意图类型为 `new/input/append/modify/continue/keys/verify/status/cancel/close/focus/wait/pause/clarify`，`keys` 意图带有序的 `steps`（按键或不回车的文本）。它只生成提案，不执行。输入除对话（语音委派为最近对话，“交给助手”为输入框原文）外，还有全部 session 摘要、`running`（可接收输入的 session：id、名称、备注、harness）、待决提案和 `focused`（页面当前 session，未点名时后续输入发给它）。缺目标 session 或输入文本的 `input/append/modify/continue` 意图在后端转为 `clarify`，说明缺哪一项；输入文本末尾的换行被去掉（送达时追加 Enter），含其他不可见控制字符的输入转为 `clarify`，要求说出键名；`keys` 只在用户明确说出键名时产生，只描述效果（“退出 vim”“中断它”）时澄清要按哪些键，缺目标、缺按键或终端无法区分的组合键（Ctrl+Enter、Shift+Esc、Ctrl+Shift+字母等）同样转为 `clarify`。输入框请求的澄清显示在页面报错栏，连着语音时也告诉 Live。每次解释在 `events.jsonl` 记一条 `assistant-intent`（意图类型、目标 ID、文本长度、按键步数、对应的 delegationId 和解释耗时 `latencyMs`，不记文本和按键）；解释失败记 `assistant-intent-failed`（delegationId、耗时），原因在 `assistant-error`。请求在 session 队列之外进行，不阻塞语音。用量写入 `interpreter-usage.json`。
-- **语音诊断**：每次委派记 `delegation-received`（delegationId、utteranceId、文本长度）。不交给解释器的委派记 `delegation-dropped` 及原因：`preview`（语音预览）、`seen`（重复 ID）、`handled-utterance`（客户端已直接处理过同一句话）；后一种仍以 context 应答该 delegation。没生效的语音决定记 `voice-decision-missed`（编号、提案 ID、原因：`missing`、`appeared-later`、`ambiguous`、`changed`、`decide-failed` 或提案当时的状态），并告知 Live，不抛出。Provider 错误记 `live-error`（code、当时等待回执的命令）。`user-approved` / `user-rejected` 带 `source`（`button` 或 `voice`）。用户和助手的转写片段、委派边界按到达顺序写入 `live-transcript.jsonl`（逐段 `redact`，含时间戳、utteranceId 和 afterInput，委派只记文本长度），超过 4 MiB 时轮转为 `.1`，只保存在本机，用于复盘没生效的语音请求。
+- **语音诊断**：每次委派记 `delegation-received`（delegationId、utteranceId、文本长度）。不交给解释器的委派记 `delegation-dropped` 及原因：`preview`（语音预览）、`seen`（重复 ID）、`handled-utterance`（客户端已直接处理过同一句话）；后一种仍以 context 应答该 delegation。没生效的语音决定记 `voice-decision-missed`（编号、提案 ID、原因：`missing`、`appeared-later`、`ambiguous`、`changed`、`decide-failed` 或提案当时的状态），并告知 Live，不抛出。Provider 错误记 `live-error`（code、经 `redact` 的 provider 说明、当时等待回执的命令）；页面错误栏显示 code 和说明。`user-approved` / `user-rejected` 带 `source`（`button` 或 `voice`）。用户和助手的转写片段、委派边界按到达顺序写入 `live-transcript.jsonl`（逐段 `redact`，含时间戳、utteranceId 和 afterInput，委派只记文本长度），超过 4 MiB 时轮转为 `.1`，只保存在本机，用于复盘没生效的语音请求。
 - **TTS**：`/api/speech` 调用 `/openai/v1/audio/speech`（默认 `gpt-4o-mini-tts`），前端勾选“朗读待确认提醒”后朗读新卡片。
 - **上下文压缩**：发给 Live 和解释器的终端内容先经过 `condense`（去 ANSI、spinner、计时器、边框和重复行），`DeltaMemory` 保证每个 session 只发送新增行；session 目录只发送变化项；Live 转写超过 32,000 字符时折叠旧内容，委派时只带最近的完整对话轮次。用户终端本身保留原始输出。传给模型的内容字段经过 `redact`。
 

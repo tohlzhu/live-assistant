@@ -397,8 +397,8 @@ export class Assistant extends EventEmitter {
     if (event.kind === "output-transcript" && event.afterInput && !this.handled()) await this.shortcut(null);
     if (event.kind === "delegation") await this.delegated(event);
     if (event.kind === "error") {
-      this.error = `Live: ${event.code}`;
-      this.sessions.log("live-error", null, { code: event.code, command: event.command ?? null });
+      this.error = `Live: ${event.code}${event.message ? ` (${event.message})` : ""}`;
+      this.sessions.log("live-error", null, { code: event.code, message: event.message ?? null, command: event.command ?? null });
     }
     this.emit("change");
   }

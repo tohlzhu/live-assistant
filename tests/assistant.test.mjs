@@ -1166,9 +1166,13 @@ test("a spoken decision or status that cannot apply is answered once and logged 
   assert.match(contexts.at(-1).text, /No terminal output can be observed/);
   await assistant.onEvent({ kind: "error", code: "rate_limit_exceeded", command: "session.commentary.append" });
   assert.equal(assistant.state().error, "Live: rate_limit_exceeded");
+  // The provider's explanation, when present, reaches both the banner and the log.
+  await assistant.onEvent({ kind: "error", code: "context_injection_incomplete", message: "The session closed early.", command: null });
+  assert.equal(assistant.state().error, "Live: context_injection_incomplete (The session closed early.)");
   const log = (await readFile(join(directory, "events.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(log.filter((row) => row.kind === "voice-decision-missed").map(({ reason, proposalId }) => [reason, proposalId]), [["decide-failed", proposal.id]]);
-  assert.deepEqual(log.filter((row) => row.kind === "live-error").map(({ code, command }) => [code, command]), [["rate_limit_exceeded", "session.commentary.append"]]);
+  assert.deepEqual(log.filter((row) => row.kind === "live-error").map(({ code, message, command }) => [code, message, command]),
+    [["rate_limit_exceeded", null, "session.commentary.append"], ["context_injection_incomplete", "The session closed early.", null]]);
   assert.equal(sessions.proposal(proposal.id).state, "pending");
 });
 
