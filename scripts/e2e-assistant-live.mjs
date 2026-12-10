@@ -38,6 +38,9 @@ const virtualMicrophone = () => {
   navigator.mediaDevices.getUserMedia = async () => {
     await context.resume();
     const mic = context.createMediaStreamDestination();
+    // A real microphone never stops sending; an idle destination sends nothing, which stalls the session's audio clock.
+    const gain = context.createGain(); gain.gain.value = 0;
+    const tone = context.createOscillator(); tone.connect(gain).connect(mic); tone.start();
     window.acceptanceAudio.mic = mic;
     return mic.stream;
   };
