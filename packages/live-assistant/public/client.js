@@ -727,6 +727,9 @@ $("connect").onclick = action(async () => {
     pc.onconnectionstatechange = () => { if (pc?.connectionState === "failed") fail(new Error(t("media.failed"))); };
     const result = await api("live/open", { sdp: await offer(pc) });
     await pc.setRemoteDescription({ type: "answer", sdp: result.sdp });
+    // Live accepts the assistant's context only once media flows, so the backend sends it after the connection is up.
+    await until(() => pc?.connectionState === "connected", 15000, t("media.timeout"));
+    await api("live/ready", {});
     // A new connection always starts audible; the backend keeps the last session's choice otherwise.
     muted = false; micMuted = false; $("audio").muted = false;
     await api("live/mute", { muted: false });

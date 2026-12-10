@@ -16,6 +16,7 @@ async function fixture(t, options = {}) {
   server.on("connection", (socket) => socket.on("message", (raw) => {
     const event = JSON.parse(raw.toString()); commands.push(event);
     if (event.type === "session.close") {
+      if (options.closeError) socket.send(JSON.stringify({ type: "error", error: options.closeError }));
       socket.send(JSON.stringify({ type: "session.closed", usage: { seconds: 12 } }));
       if (options.closeSocketOnAck) socket.close();
     }
@@ -150,8 +151,12 @@ test("unknown acknowledgements cannot be retried or correlated with a later appe
 });
 
 test("closing interrupts a pending append instead of waiting out its acknowledgement", async (t) => {
-  const lab = await fixture(t, { dropAcks: true, ackTimeoutMs: 30_000 });
+  // The provider reports the interrupted injection before it confirms the close.
+  const closeError = { code: "context_injection_incomplete", message: "The session closed before the estimated context injection completed." };
+  const lab = await fixture(t, { dropAcks: true, ackTimeoutMs: 30_000, closeError });
   const { sessionId } = await lab.live.open({ sdp: "v=0\none" });
+  const observed = [];
+  lab.live.subscribe(async (event) => observed.push(event));
   const append = lab.live.appendContext({ sessionId, text: "pending" });
   const rejected = assert.rejects(append, { code: "acknowledgement-unknown" });
   await new Promise((done) => setTimeout(done, 20));
@@ -160,6 +165,8 @@ test("closing interrupts a pending append instead of waiting out its acknowledge
   await rejected;
   assert.ok(Date.now() - started < 1000);
   assert.equal(lab.store.load().status, "closed");
+  assert.deepEqual([lab.live.diagnostics().state, lab.live.diagnostics().error, lab.live.diagnostics().finalUsageKnown], ["disconnected", null, true]);
+  assert.deepEqual(observed.filter((event) => event.kind === "error"), []);
   assert.equal(lab.commands.filter((event) => event.type === "session.commentary.append").length, 1);
 });
 
@@ -307,7 +314,7 @@ test("a provider error fails only the command in flight and is published with it
   const lab = await fixture(t, { respond: (event, socket) => {
     if (event.type !== "session.commentary.append" || !reject) return false;
     reject = false;
-    socket.send(JSON.stringify({ type: "error", error: { code: "invalid_delegation_id" } }));
+    socket.send(JSON.stringify({ type: "error", error: { code: "invalid_delegation_id", message: "Unknown delegation." } }));
     return true;
   } });
   const { sessionId } = await lab.live.open({ sdp: "v=0\none" });
@@ -315,10 +322,10 @@ test("a provider error fails only the command in flight and is published with it
   lab.live.subscribe(async (event) => observed.push(event));
   const rejected = lab.live.appendContext({ sessionId, delegationId: "gone", text: "late answer" });
   const queued = lab.live.appendContext({ sessionId, text: "next update" });
-  await assert.rejects(rejected, { code: "provider-error", message: /session\.commentary\.append \(invalid_delegation_id\)/ });
+  await assert.rejects(rejected, { code: "provider-error", message: /session\.commentary\.append \(invalid_delegation_id: Unknown delegation\.\)/ });
   await queued;
-  assert.deepEqual(observed.filter((event) => event.kind === "error").map(({ code, command }) => ({ code, command })),
-    [{ code: "invalid_delegation_id", command: "session.commentary.append" }]);
+  assert.deepEqual(observed.filter((event) => event.kind === "error").map(({ code, message, command }) => ({ code, message, command })),
+    [{ code: "invalid_delegation_id", message: "Unknown delegation.", command: "session.commentary.append" }]);
   // An error with nothing in flight is reported and fails nothing; the lane stays usable.
   [...lab.server.clients][0].send(JSON.stringify({ type: "error", error: {} }));
   await new Promise((resolve) => setTimeout(resolve, 30));

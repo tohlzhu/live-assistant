@@ -336,15 +336,20 @@ export class FoundryLive {
       const session = z.object({ expires_at: z.number().optional() }).parse(event.session);
       if (session.expires_at) this.#info.expiresAt = session.expires_at;
     } else if (event.type === "error") {
-      const detail = z.object({ code: z.string().optional() }).parse(event.error);
+      const detail = z.object({ code: z.string().optional(), message: z.string().nullish() }).parse(event.error);
+      // Closing abandons pending appends and tells their callers; the provider then reports the interrupted injection
+      // before it confirms the close. That is expected, so it neither fails the close nor counts as a session error.
+      if (detail.code === "context_injection_incomplete" && this.#waits.has("session.closed")) return;
       this.#info.error = (detail.code ?? "provider-error").slice(0, 120);
+      // The provider's explanation is kept for diagnosis; like other provider text it is redacted and bounded.
+      const message = detail.message ? redact(detail.message).slice(0, 300) : null;
       // The error carries no command ID. Control events are serialized, so it can only be about the one in flight;
       // with none in flight it is reported without failing anything.
       const [expected, waiter] = [...this.#waits].at(-1) ?? [];
-      this.#publish({ kind: "error", sessionId, code: this.#info.error, command: waiter?.type ?? null });
+      this.#publish({ kind: "error", sessionId, code: this.#info.error, message, command: waiter?.type ?? null });
       if (waiter) {
         clearTimeout(waiter.timer); this.#waits.delete(expected);
-        waiter.reject(new LiveError("provider-error", `Provider rejected ${waiter.type} (${this.#info.error})`));
+        waiter.reject(new LiveError("provider-error", `Provider rejected ${waiter.type} (${this.#info.error}${message ? `: ${message}` : ""})`));
       }
     }
     const waiter = this.#waits.get(event.type);

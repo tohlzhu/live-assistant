@@ -141,6 +141,11 @@ test("page settings apply without a restart: Live endpoint, voice and language, 
 
   // The next connection uses the saved endpoint and voice; the endpoint cannot change under a connection.
   assert.equal((await page.post("/api/live/open", { sdp: "v=0\noffer" })).status, 200);
+  // Context waits for the page to report connected media: Live acknowledges it only after media flows.
+  await pause(50);
+  assert.equal(fake.commands.filter((event) => event.type === "session.thinking.append").length, 0);
+  assert.equal((await page.post("/api/live/ready", {})).status, 200);
+  assert.match(JSON.stringify(fake.commands.filter((event) => event.type === "session.thinking.append")), /Application status/);
   assert.ok(fake.creates[0].url.startsWith("https://fixture.openai.azure.com/"));
   assert.deepEqual(fake.creates[0].body.session.audio, { output: { voice: "cedar" } });
   assert.match(fake.creates[0].body.session.instructions, /Speak Mandarin Chinese by default/);
@@ -156,7 +161,9 @@ test("page settings apply without a restart: Live endpoint, voice and language, 
 
   // A preview connection reads the sample in the chosen voice and gets no assistant context.
   assert.equal((await page.post("/api/live/preview", {})).status, 409);
+  assert.equal((await page.post("/api/live/ready", {})).status, 409);
   assert.equal((await page.post("/api/live/open", { sdp: "v=0\noffer", voice: "verse", preview: true })).status, 200);
+  assert.equal((await page.post("/api/live/ready", {})).status, 409);
   assert.deepEqual(fake.creates[1].body.session.audio, { output: { voice: "verse" } });
   assert.match(fake.creates[1].body.session.instructions, /voice preview.*natural Mandarin/);
   await pause(50);
