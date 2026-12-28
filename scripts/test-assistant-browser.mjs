@@ -46,7 +46,8 @@ async function create(harness = "shell", cwd) {
 try {
   // Without an override Playwright launches the Chromium it installed (`npx playwright install chromium`).
   const executablePath = process.env.LIVE_ASSISTANT_CHROMIUM || undefined;
-  browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true });
+  // Two fake cameras, granted without a prompt, for the camera switch checks.
+  browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true, args: ["--use-fake-device-for-media-stream=device-count=2", "--use-fake-ui-for-media-stream"] });
   // The page follows the browser language until one is picked; most checks read the Chinese texts.
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   errors.length = 0;
@@ -112,9 +113,18 @@ try {
     sound: [document.querySelector("#mute").textContent, document.querySelector("#mute").getAttribute("aria-checked"), document.querySelector("#mute").disabled],
   }));
   assert.deepEqual(await voice(), { state: "disabled", label: "语音不可用", connect: ["连接语音", true, "primary"], mic: ["麦克风 开", "true", true], sound: ["助手声音 开", "true", true] });
+  const cameraState = () => page.evaluate(() => ({
+    camera: [document.querySelector("#camera").textContent, document.querySelector("#camera").getAttribute("aria-checked"), document.querySelector("#camera").disabled],
+    title: document.querySelector("#camera").title, view: !document.querySelector("#camera-view").hidden, flip: !document.querySelector("#camera-flip").hidden,
+    sent: video?.sender.track ? [video.sender.track.kind, video.sender.track.readyState] : null,
+  }));
+  const [cameraTitle, cameraUnavailable] = await page.evaluate(() => [t("voice.cameraTitle"), t("voice.cameraUnavailable")]);
+  assert.deepEqual(await cameraState(), { camera: ["摄像头 关", "false", true], title: cameraTitle, view: false, flip: false, sent: null });
   // Simulate a connected page (no Foundry here) to check the switches flip visibly and the toggle offers disconnect.
   await page.evaluate(() => { pc = { close() {} }; current.assistant.live = { ...current.assistant.live, state: "active", error: null }; voiceControls(); });
   assert.deepEqual(await voice(), { state: "active", label: "已连接", connect: ["断开语音", false, "connected"], mic: ["麦克风 开", "true", false], sound: ["助手声音 开", "true", false] });
+  // A connection whose answer declined video keeps the camera switch off and says why.
+  assert.deepEqual(await cameraState(), { camera: ["摄像头 关", "false", true], title: cameraUnavailable, view: false, flip: false, sent: null });
   await page.locator("#mic").click();
   await page.locator("#mute").click();
   await page.waitForFunction(() => document.querySelector("#mute").getAttribute("aria-checked") === "false");
@@ -124,6 +134,45 @@ try {
   await page.locator("#connect").click();
   await page.waitForFunction(() => document.querySelector("#connect").textContent === "连接语音");
   assert.deepEqual(await voice(), { state: "disabled", label: "语音不可用", connect: ["连接语音", true, "primary"], mic: ["麦克风 开", "true", true], sound: ["助手声音 开", "true", true] });
+  // The camera switch on a connection that negotiated video: it shares through the same sender without renegotiation,
+  // previews what it shares, moves between cameras, stops when switched off or when the browser ends the track, reports
+  // each start and stop once, and ends with the connection.
+  {
+    const notices = [];
+    await page.route("**/api/live/video", async (route) => { notices.push(route.request().postDataJSON()); await route.fulfill({ json: { ok: true } }); });
+    await page.evaluate(() => {
+      pc = new RTCPeerConnection(); video = pc.addTransceiver("video", { direction: "sendonly" }); videoReady = true;
+      current.assistant.live = { ...current.assistant.live, state: "active", error: null }; voiceControls();
+    });
+    assert.deepEqual(await cameraState(), { camera: ["摄像头 关", "false", false], title: cameraTitle, view: false, flip: false, sent: null });
+    assert.match(await page.evaluate(() => getComputedStyle(document.querySelector("#camera"), "::before").maskImage), /icons\.svg\?v=[\w-]+#camera-off/);
+    await page.locator("#camera").click();
+    await page.waitForFunction(() => document.querySelector("#camera").getAttribute("aria-checked") === "true" && !document.querySelector("#camera-flip").hidden);
+    assert.deepEqual(await cameraState(), { camera: ["摄像头 开", "true", false], title: cameraTitle, view: true, flip: true, sent: ["video", "live"] });
+    // The preview plays the shared track itself; a MediaStream is no URL load, so the page's CSP allows it.
+    await page.waitForFunction(() => document.querySelector("#camera-preview").videoWidth > 0);
+    const shared = await page.evaluate(() => ({ device: video.sender.track.getSettings().deviceId, hint: video.sender.track.contentHint, width: video.sender.track.getSettings().width }));
+    assert.deepEqual([shared.hint, shared.width], ["detail", 1280]);
+    await page.locator("#camera-flip").click();
+    await page.waitForFunction((device) => video.sender.track?.readyState === "live" && video.sender.track.getSettings().deviceId !== device && !document.querySelector("#camera-flip").disabled, shared.device);
+    await page.locator("#camera").click();
+    await page.waitForFunction(() => document.querySelector("#camera").getAttribute("aria-checked") === "false" && !video.sender.track);
+    assert.deepEqual(await cameraState(), { camera: ["摄像头 关", "false", false], title: cameraTitle, view: false, flip: false, sent: null });
+    await page.locator("#camera").click();
+    await page.waitForFunction(() => video.sender.track?.readyState === "live");
+    await page.evaluate(() => camera.dispatchEvent(new Event("ended")));
+    await page.waitForFunction(() => document.querySelector("#camera").getAttribute("aria-checked") === "false" && !video.sender.track);
+    await page.locator("#camera").click();
+    await page.waitForFunction(() => video.sender.track?.readyState === "live");
+    const track = await page.evaluateHandle(() => camera);
+    await page.locator("#connect").click();
+    await page.waitForFunction(() => document.querySelector("#connect").textContent === "连接语音");
+    assert.equal(await track.evaluate((value) => value.readyState), "ended");
+    assert.deepEqual(await cameraState(), { camera: ["摄像头 关", "false", true], title: cameraTitle, view: false, flip: false, sent: null });
+    for (let i = 0; i < 40 && notices.length < 5; i++) await page.waitForTimeout(50);
+    assert.deepEqual(notices, [{ on: true }, { on: false }, { on: true }, { on: false }, { on: true }]);
+    await page.unroute("**/api/live/video");
+  }
   // A failed provider session that is not confirmed closed blocks reconnecting, so the toggle still offers disconnect.
   const failedVoice = (closeConfirmed) => page.evaluate((confirmed) => {
     const saved = current.assistant.live;
@@ -655,7 +704,7 @@ try {
   const fixture = join(directory, "browser-result.json");
   await writeFile(fixture, JSON.stringify({ tabs: 2, closedTab: true, reloadPreservedPids: true, narrowLayout: true, errors }));
   assert.deepEqual(errors, []);
-  console.log("Independent browser workspace passed: single entry on slow or repeated login, terminal reconnect clears its banner and a lost login returns to the login form, voice control states, missing harness marking, harness menu with create dialog with default/custom directory, terminal auto-fit inside its frame, voice page switch, native typing, numbered decision cards, key cards, hand-back to the terminal with focus, hidden confirmations while the terminal has focus, tab click focuses its terminal, file upload/download, multiple tabs, tab color and note, tab wrapping, tab close, reload persistence, narrow layout, fullscreen TUI, mouse, select-and-copy, screen copy, paste and control keys, focus on new session, spoken turns in order, one top bar with commands and server status, same-origin icons, avatar menu with settings dialog (save, persist, invalid value, restore defaults), Chinese/English display language from the avatar menu and the login page (browser default, per-browser memory, matching dictionaries, separate voice language), logout across tabs, Firefox logout without a flashed error banner.");
+  console.log("Independent browser workspace passed: single entry on slow or repeated login, terminal reconnect clears its banner and a lost login returns to the login form, voice control states, missing harness marking, harness menu with create dialog with default/custom directory, terminal auto-fit inside its frame, voice page switch, native typing, numbered decision cards, key cards, hand-back to the terminal with focus, hidden confirmations while the terminal has focus, tab click focuses its terminal, file upload/download, multiple tabs, tab color and note, tab wrapping, tab close, reload persistence, narrow layout, fullscreen TUI, mouse, select-and-copy, screen copy, paste and control keys, focus on new session, spoken turns in order, one top bar with commands and server status, same-origin icons, avatar menu with settings dialog (save, persist, invalid value, restore defaults), Chinese/English display language from the avatar menu and the login page (browser default, per-browser memory, matching dictionaries, separate voice language), logout across tabs, Firefox logout without a flashed error banner, camera switch (negotiated video only, preview, camera change, stop on switch-off, ended track or disconnect, ordered notices).");
 } catch (error) {
   console.error(JSON.stringify({
     terminals: app.sessions.list().map((session) => ({ id: session.id, name: session.name, state: session.state, exitCode: session.exitCode, text: app.sessions.history(session.id) })),

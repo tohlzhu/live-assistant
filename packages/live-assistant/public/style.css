@@ -34,7 +34,7 @@ button.primary:active:not(:disabled) { background: var(--success-active); }
 button.danger { color: var(--danger); }
 /* Icon slots: each button names its glyph in --icon; currentColor tints it like text. */
 button::before, .voice-head h2::before, .logo::before { content: none; flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
-#create::before, .command-bar > button::before, #harness-menu button::before, #account-menu button::before, #connect::before, .switch::before,
+#create::before, .command-bar > button::before, #harness-menu button::before, #account-menu button::before, #connect::before, .switch::before, #camera-flip::before,
 #request button::before, #verify > button:first-of-type::before, .tab-close::before, .voice-head h2::before, .logo::before { content: ""; }
 #create { --icon: url("icons.svg#plus"); } #claim { --icon: url("icons.svg#keyboard"); } #select { --icon: url("icons.svg#select"); } #copy-screen { --icon: url("icons.svg#copy"); }
 #upload { --icon: url("icons.svg#upload"); } #download { --icon: url("icons.svg#download"); } #wait { --icon: url("icons.svg#hourglass"); } #terminate { --icon: url("icons.svg#stop"); }
@@ -42,6 +42,7 @@ button::before, .voice-head h2::before, .logo::before { content: none; flex: non
 #account-menu [role="menuitemradio"] { --icon: url("icons.svg#check"); } #account-menu [aria-checked="false"]::before { visibility: hidden; }
 #connect { --icon: url("icons.svg#broadcast"); } #mic { --icon: url("icons.svg#mic"); } #mic[aria-checked="false"] { --icon: url("icons.svg#mic-off"); }
 #mute { --icon: url("icons.svg#unmute"); } #mute[aria-checked="false"] { --icon: url("icons.svg#mute"); }
+#camera { --icon: url("icons.svg#camera"); } #camera[aria-checked="false"] { --icon: url("icons.svg#camera-off"); } #camera-flip { --icon: url("icons.svg#flip"); }
 #request button { --icon: url("icons.svg#send"); } #verify > button:first-of-type { --icon: url("icons.svg#checklist"); } .tab-close { --icon: url("icons.svg#x"); }
 input, select, textarea {
   min-height: 32px; padding: 5px 12px; background: var(--canvas); border: 1px solid var(--border); border-radius: 6px; box-shadow: inset 0 1px 0 0 #d1d9e033;
@@ -169,6 +170,12 @@ aside { min-width: 0; overflow: auto; padding: 16px; background: var(--canvas); 
 #connect.connected:hover:not(:disabled) { color: #fff; background: var(--danger-emphasis); border-color: #1f232826; }
 .switch[aria-checked="true"]:not(:disabled) { color: var(--accent); background: var(--accent-subtle); border-color: var(--accent-muted); }
 .switch[aria-checked="false"]:not(:disabled) { color: var(--attention); background: var(--attention-subtle); border-color: var(--attention-muted); text-decoration: line-through; }
+/* Off is the camera's usual state, so it is not flagged like a muted microphone. */
+#camera[aria-checked="false"]:not(:disabled) { color: var(--fg); background: var(--subtle); border-color: var(--border); text-decoration: none; }
+/* What the camera shares, so the user always sees what the assistant sees. */
+#camera-view { position: relative; margin: 0 0 12px; }
+#camera-preview { display: block; width: 100%; max-height: 240px; object-fit: contain; background: var(--terminal); border-radius: 6px; }
+#camera-flip { position: absolute; right: 8px; bottom: 8px; }
 label.inline { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-weight: 400; color: var(--fg); }
 label.inline input { width: auto; }
 .voice-controls label.inline { margin: 0 0 0 4px; color: var(--fg-muted); }
@@ -247,4 +254,5 @@ label.inline .default { margin-left: auto; }
   .divider { display: none; }
   #terminal { margin: 0 8px 8px; }
   aside { max-height: 50dvh; border-left: 0; border-top: 1px solid var(--border); }
+  #camera-preview { max-height: 28dvh; }
 }

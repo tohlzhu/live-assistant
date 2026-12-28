@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-终端为主、语音为辅的独立任务助手。Shell、Claude Code、Codex、GitHub Copilot CLI 和 DSH（[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)）作为**当前 shell 中已安装、已配置好的原生 CLI**，继承 Live Assistant 的环境变量，运行在本机专属 tmux 的持久 PTY 中；浏览器 tab、Web 后端和语音连接都不拥有它们的生命周期。GPT-Live（`gpt-live-1`）负责对话，`gpt-6.1-sol` 把对话解释成**编号提案**，由人批准后才写入终端。新出现的待确认项可以通过 TTS（`gpt-4o-mini-tts`）朗读。
+终端为主、语音为辅的独立任务助手。Shell、Claude Code、Codex、GitHub Copilot CLI 和 DSH（[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)）作为**当前 shell 中已安装、已配置好的原生 CLI**，继承 Live Assistant 的环境变量，运行在本机专属 tmux 的持久 PTY 中；浏览器 tab、Web 后端和语音连接都不拥有它们的生命周期。GPT-Live（`gpt-live-1.2`）负责对话（语音，打开摄像头时还能看到实时画面），`gpt-6.1-sol` 把对话解释成**编号提案**，由人批准后才写入终端。新出现的待确认项可以通过 TTS（`gpt-4o-mini-tts`）朗读。
 
 这是 **human-in-loop 的开发原型，不是生产服务**：系统不设执行次数、时效或调用上限，何时停止由使用者决定。文档：[架构](docs/architecture.zh-CN.md)、[威胁模型](docs/threat-model.zh-CN.md)、[设计决策 ADR-0002](docs/adr/0002-independent-live-assistant.zh-CN.md)、[运行指南](docs/live-assistant.zh-CN.md)。
 
@@ -17,7 +17,7 @@
 | Harness CLI | `claude`、`codex`、`copilot`、`dsh` 由用户自行安装、登录和配置（模型、权限模式、沙箱等），助手**不写入它们的配置、不配置模型路由**，只按 PATH 查找并以无额外参数的方式启动（Claude/Codex 仅追加 hook 参数，见下文）。不在 PATH 中的 harness 在“新建 session”菜单中标注“未找到”，不能启动 |
 | DSH | 若 `dsh` 安装在 nvm 管理的 Node 22 下，启动助手前先 `nvm use 22`，使它出现在 PATH 中。助手以 TUI 方式启动 `dsh --profile dsh-tui`，进入后按 Esc 并用 `/model` 选择 Foundry 模型 |
 | Azure CLI | 语音、解释器、TTS 以及可选的 DSH 临时 token 需要 `az login`（Entra ID）；不使用 API key |
-| Foundry 部署 | `gpt-live-1`（实时语音）、`gpt-6.1-sol`（语音与“交给助手”的意图解释）、`gpt-4o-mini-tts`（朗读）。纯终端使用不需要；每个模型都可选，部署名可以用环境变量覆盖 |
+| Foundry 部署 | `gpt-live-1.2`（实时语音与摄像头视频）、`gpt-6.1-sol`（语音与“交给助手”的意图解释）、`gpt-4o-mini-tts`（朗读）。纯终端使用不需要；每个模型都可选，部署名可以用环境变量覆盖 |
 | Chromium | 仅测试需要：默认使用当前 Playwright 版本安装的 Chromium（`npx playwright install chromium`），或通过 `LIVE_ASSISTANT_CHROMIUM` 指定 |
 | Firefox | 仅 `test:browser` 需要：当前 Playwright 版本安装的 Firefox（`npx playwright install firefox`），用于只有 Firefox 会暴露的登出检查 |
 | `espeak-ng` | 仅 `npm run test:live` 需要，用于合成测试语音 |
@@ -55,7 +55,7 @@ DSH 临时 token 等价于 `az account get-access-token --resource https://cogni
 | `AZURE_SUBSCRIPTION_NAME` | 当前 az 默认订阅 | 显式传给 AzureCliCredential（语音、解释器、TTS 和 DSH 临时 token），不修改共享的 az 默认订阅；它只决定取 token 的 tenant，所以同一 tenant 内其他订阅里的 Foundry 资源也可用 |
 | `LIVE_ASSISTANT_VOICE_LANGUAGE` | `zh-CN` | 语音助手的默认语言，`zh-CN`（普通话）或 `en`：决定实时语音的指令（每次连接创建时固定，改后下次连接语音生效）、朗读提醒的措辞与播报风格，以及两个试听的示例句。与网页界面的显示语言无关，界面语言由各浏览器自行选择 |
 | `FOUNDRY_LIVE_ENDPOINT` | 未设置 | 实时语音所在 Foundry 资源的 `https://<resource>.openai.azure.com`；三个模型各自指定资源，可以分布在不同 region。某个模型未设置 endpoint 时它显示为不可用，都未设置时只提供终端 |
-| `FOUNDRY_LIVE_DEPLOYMENT` | `gpt-live-1` | 实时语音部署 |
+| `FOUNDRY_LIVE_DEPLOYMENT` | `gpt-live-1.2` | 实时语音部署，也接收摄像头视频。`gpt-live-1` 部署仍可用，只有部署接受视频时摄像头开关才可用 |
 | `FOUNDRY_LIVE_VOICE` | `marin` | 实时语音音色（`session.audio.output.voice`），每次连接创建时固定，改后下次连接语音生效；非法名称由 Foundry 拒绝 |
 | `FOUNDRY_TTS_ENDPOINT` | 未设置 | 朗读所在 Foundry 资源 |
 | `FOUNDRY_TTS_DEPLOYMENT` | `gpt-4o-mini-tts` | 朗读部署（`/openai/v1/audio/speech`） |
@@ -87,7 +87,7 @@ read -rsp 'password (16+ chars): ' LIVE_ASSISTANT_PASSWORD; export LIVE_ASSISTAN
 LIVE_ASSISTANT_ROOTS="$HOME/projects" npm run assistant
 ```
 
-在本机浏览器打开 `http://127.0.0.1:8787`。远程使用时建立 SSH 隧道，例如 `ssh -L 8787:127.0.0.1:8787 <vm>`。麦克风需要 localhost 或 HTTPS 安全上下文。用 Ctrl-C 停止 Web 后端时，终端 session 会继续运行；下次用同一状态目录启动会重新接上。session 继承的是**启动这次后端时**的环境，修改 shell 环境后需重启后端才对新 session 生效。
+在本机浏览器打开 `http://127.0.0.1:8787`。远程使用时建立 SSH 隧道，例如 `ssh -L 8787:127.0.0.1:8787 <vm>`。麦克风和摄像头需要 localhost 或 HTTPS 安全上下文，因此手机需经 HTTPS 反向代理访问（设置 `LIVE_ASSISTANT_ORIGIN`）。语音和视频经 WebRTC 传输；如果出站流量受限，需放行到实时语音资源所在区域的 3478 端口（UDP/TCP）。用 Ctrl-C 停止 Web 后端时，终端 session 会继续运行；下次用同一状态目录启动会重新接上。session 继承的是**启动这次后端时**的环境，修改 shell 环境后需重启后端才对新 session 生效。
 
 基本用法：
 
@@ -99,6 +99,7 @@ LIVE_ASSISTANT_ROOTS="$HOME/projects" npm run assistant
 - **提案与报错**：待确认卡片总在右栏最上方，红色报错在其下方，不遮挡卡片也不阻塞新卡片；后端错误消除后报错自动隐藏，终端附着后“终端尚未附着”自动隐藏。对已作废/已处理的编号说“批准 N”时，助手会告诉语音模型和页面该提案的状态与原因，不再报错中断。向语音模型追加上下文时最多等待 60 秒确认（模型说话期间确认可能延后）；仍超时（`acknowledgement-unknown`）后不再追加，需要“断开语音”后重连，断开不会被未确认的追加阻塞；终端和卡片不受影响。语音会话未确认关闭时（包括“连接失败”），按钮始终提供“断开语音”。
 - **上传与下载文件**：命令栏“上传文件”可一次选多个文件，逐个保存到当前 session 的**当前工作路径**（shell 中 `cd` 后随之变化，其他 harness 为其进程所在目录），完成后提示保存路径与大小，并告知语音助手（只告知路径和大小，不读取内容）。同名文件直接报错、不覆盖，请自行改名或删除后再传；上传中断或超限不会留下半截文件。“下载文件”填写相对当前工作路径的文件路径（或绝对路径），由浏览器保存；只支持单个普通文件，目录请先在 shell 中打包。上传与下载的路径都必须位于工作区或 `LIVE_ASSISTANT_ROOTS` 之内。
 - **语音控制**：“语音助手”标题旁的状态胶囊显示未连接/连接中/已连接/连接失败等状态。“连接语音”连接后变为红框的“断开语音”（同一个按钮）；“麦克风 开/关”与“助手声音 开/关”是开关，文字与高亮表示当前状态，仅在连接后可用，断开重连后恢复为“开”。
+- **摄像头**：“摄像头 开/关”把本机摄像头的实时画面共享给语音模型，让它看到你周围的环境（手机默认后置摄像头；预览上的“切换摄像头”换到下一个）。默认关闭，与麦克风、助手声音互相独立（弱网时关掉即可继续语音），开关无需重连，预览显示正在共享的画面。只在协商到视频（H.264）的连接上可用，断开语音即关闭，打开期间按更高的视频费率计费。摄像头画面不可信，永远不算请求或授权。详见[运行指南](docs/live-assistant.zh-CN.md#使用human-in-loop)。
 - **终端尺寸**：终端占满黑色区域并随浏览器窗口自适应；没人接管键盘时，正在查看的页面直接决定原生 PTY 的尺寸，另一页面接管键盘时以它的尺寸为准。
 - **关闭 tab**：tab 上的 × 会终止该 session 的进程并关闭 tab，无需确认；顶部“终止进程”只结束进程、保留 tab 以便查看最后输出。
 - **待确认卡片**：助手代输入、按键、新建/终止 session、终端确认（`[y/N]`、CLI 菜单、信任对话框）和原生权限请求，都显示为“N.”编号卡片（编号在 1–99 间循环，跳过仍待决或执行中的编号），可选择批准、拒绝、始终允许或在终端处理（页面切到该 session 并把键盘焦点放进终端）。
@@ -114,11 +115,13 @@ LIVE_ASSISTANT_ROOTS="$HOME/projects" npm run assistant
 
 | 命令 | 费用 | 内容 |
 |---|---|---|
-| `npm test` | 无 | `tests/assistant.test.mjs`、`tests/live.test.mjs` 与 `tests/settings.test.mjs`：页面设置（各模型独立 endpoint、校验、语音连接时的限制与持久化）、真实 tmux PTY、环境继承与秘密不外泄、默认/自定义工作目录与根目录限制、未安装 harness、关闭 tab、hook 进程与 socket、HTTP/WebSocket、文件上传下载（不覆盖、越界、大小上限、跨站）、附着快照序号、终端里打字结束权限卡片、焦点所在终端的确认隐藏/离开后以原编号重新提醒/打字后转交终端且原生菜单不成新卡片、语音决定的整句识别（中英文，含英文数词）与隐藏卡片的编号决定、语音语言（实时语音指令、两种试听、朗读风格、校验与持久化）、“交给助手”带运行中 session 清单且不完整意图转为澄清、按键提案（键名规范化、拒绝终端无法区分的组合、真实 tmux 送达字节含应用光标模式、始终允许与接管作废）与不可见控制字符输入转为澄清、验收进程、Live 协议（本地 WebSocket 替身）；模型使用注入的替身 |
-| `npm run test:browser` | 无 | headless Chromium（浏览器语言为中文）：“未找到”标注、新建对话框（默认/自定义目录，创建后键盘焦点进入新终端）、键盘、多 tab、× 关闭 tab 并终止进程、终端占满并随窗口缩放且 PTY 尺寸跟随（末行不被外框遮挡）、语音切换页面焦点、编号卡片批准、按键卡片（逐步内容、始终允许、Ctrl+A 等组合键送达）、“在终端处理”切到目标 session 并聚焦终端、焦点在终端时权限请求隐藏、离开焦点后原编号卡片重现、点击 tab 名称聚焦终端、在终端按键结束卡片、语音控件状态（不可用/已连接、开关切换、断开复位）、上传（同名报错）与下载、刷新保留 PID、窄屏、全屏 TUI、鼠标、选择复制（拖选期间 TUI 收不到鼠标、Esc 取消、之后点击恢复转发）、复制屏幕、粘贴、Ctrl-C、独立验收表单与输出、交给助手（Ctrl+Enter、提交中状态与防重复提交）、对话按轮次交替显示（翻看时不被打断）、顶部栏合并命令与服务器状态、同源图标、头像菜单与设置对话框（默认值展示、无效 endpoint 报错不关闭、单项/全部恢复默认、保存后持久化）、界面语言（头像菜单与登录页切换、英文浏览器默认显示英文、按浏览器记住且刷新后保留、英文页面不残留中文、两种语言的词条一致、与已保存的语音语言相互独立）、登出（同一登录的其他 tab 同时回到登录页）、tab 颜色与备注（刷新后保留）、tab 折行；headless Firefox：登出时不闪现错误提示 |
-| `npm run test:live [-- --mandarin]` | **付费**（Live） | 合成语音进入真实 `gpt-live-1`，语音提案 → 卡片批准 → 真实 shell；需要 `FOUNDRY_LIVE_ENDPOINT`、`FOUNDRY_INTENT_ENDPOINT` 与 `espeak-ng` |
+| `npm test` | 无 | `tests/assistant.test.mjs`、`tests/live.test.mjs` 与 `tests/settings.test.mjs`：页面设置（各模型独立 endpoint、校验、语音连接时的限制与持久化）、真实 tmux PTY、环境继承与秘密不外泄、默认/自定义工作目录与根目录限制、未安装 harness、关闭 tab、hook 进程与 socket、HTTP/WebSocket、文件上传下载（不覆盖、越界、大小上限、跨站）、附着快照序号、终端里打字结束权限卡片、焦点所在终端的确认隐藏/离开后以原编号重新提醒/打字后转交终端且原生菜单不成新卡片、语音决定的整句识别（中英文，含英文数词）与隐藏卡片的编号决定、语音语言（实时语音指令、两种试听、朗读风格、校验与持久化）、“交给助手”带运行中 session 清单且不完整意图转为澄清、按键提案（键名规范化、拒绝终端无法区分的组合、真实 tmux 送达字节含应用光标模式、始终允许与接管作废）与不可见控制字符输入转为澄清、验收进程、Live 协议（本地 WebSocket 替身，含摄像头通知作为受信任指令、摄像头接口需要对话）；模型使用注入的替身 |
+| `npm run test:browser` | 无 | headless Chromium（浏览器语言为中文）：“未找到”标注、新建对话框（默认/自定义目录，创建后键盘焦点进入新终端）、键盘、多 tab、× 关闭 tab 并终止进程、终端占满并随窗口缩放且 PTY 尺寸跟随（末行不被外框遮挡）、语音切换页面焦点、编号卡片批准、按键卡片（逐步内容、始终允许、Ctrl+A 等组合键送达）、“在终端处理”切到目标 session 并聚焦终端、焦点在终端时权限请求隐藏、离开焦点后原编号卡片重现、点击 tab 名称聚焦终端、在终端按键结束卡片、语音控件状态（不可用/已连接、开关切换、断开复位）、摄像头开关（两个模拟摄像头：未协商视频时不可用、经已协商的发送端共享、预览、切换摄像头、开关/轨道结束/断开时关闭、通知按顺序发送）、上传（同名报错）与下载、刷新保留 PID、窄屏、全屏 TUI、鼠标、选择复制（拖选期间 TUI 收不到鼠标、Esc 取消、之后点击恢复转发）、复制屏幕、粘贴、Ctrl-C、独立验收表单与输出、交给助手（Ctrl+Enter、提交中状态与防重复提交）、对话按轮次交替显示（翻看时不被打断）、顶部栏合并命令与服务器状态、同源图标、头像菜单与设置对话框（默认值展示、无效 endpoint 报错不关闭、单项/全部恢复默认、保存后持久化）、界面语言（头像菜单与登录页切换、英文浏览器默认显示英文、按浏览器记住且刷新后保留、英文页面不残留中文、两种语言的词条一致、与已保存的语音语言相互独立）、登出（同一登录的其他 tab 同时回到登录页）、tab 颜色与备注（刷新后保留）、tab 折行；headless Firefox：登出时不闪现错误提示 |
+| `npm run test:live [-- --mandarin \| --video]` | **付费**（Live） | 合成语音进入真实 `gpt-live-1.2`，语音提案 → 卡片批准 → 真实 shell；加 `--video` 时共享显示 `ZEBRA 47` 的 canvas 摄像头，模型必须读出画面内容；需要 `FOUNDRY_LIVE_ENDPOINT`、`FOUNDRY_INTENT_ENDPOINT` 与 `espeak-ng` |
 
 首个公开版本（v0.2）发布前：`npm test` 与 `npm run test:browser` 全部通过；`test:live` 英文模式在实时语音与意图解释分属不同 region 资源的配置下通过，普通话模式未运行。
+
+升级到 gpt-live-1.2 并加入摄像头视频时（2026-12-24）：`npm test` 与 `npm run test:browser` 全部通过；`test:live -- --video` 英文模式对 `gpt-live-1.2` 通过（模型读出了 canvas 摄像头中的文字，两次摄像头通知都得到回执）；普通话模式未运行。
 
 自动化测试只使用 shell 和测试替身 CLI，不需要安装 claude/codex/copilot/dsh，也不调用模型。付费脚本每次新建独立状态目录，结束时清理自己创建的终端，结果写到 `.live-assistant/voice-acceptance-*/result.json`。
 

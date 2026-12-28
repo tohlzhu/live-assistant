@@ -23,7 +23,7 @@ export class LiveError extends Error {
 }
 
 /**
- * GPT-Live over WebRTC with a trusted Sideband observer.
+ * GPT-Live over WebRTC (microphone audio and optional camera video) with a trusted Sideband observer.
  * The provider POST is not idempotent, so an uncertain creation is recorded and never retried; usage is
  * recorded for display only, because the human decides when to disconnect.
  */
@@ -406,12 +406,14 @@ export class FoundryLive {
 
   async stopSpeaking() { this.#muted = true; }
   async resumeSpeaking() { this.#muted = false; }
+  // `instructions` sends trusted application instructions that change behavior (such as how to treat camera frames);
+  // other context is said aloud (commentary) unless it is silent or the assistant is muted (thinking).
   async appendContext(context) {
     if (context.sessionId !== this.#info.sessionId || this.#info.state !== "active") {
       throw new LiveError("live-unavailable", "Live context targets an inactive session");
     }
     if (!context.text || context.text.length > 1200) throw new LiveError("invalid-context", "Live context must be a bounded application update");
-    const channel = context.silent || this.#muted ? "thinking" : "commentary";
+    const channel = context.instructions ? "instructions" : context.silent || this.#muted ? "thinking" : "commentary";
     await this.#command(`session.${channel}.append`, `session.${channel}.appended`,
       { content: context.text, delegation_id: context.delegationId ?? null }, context.sessionId);
   }

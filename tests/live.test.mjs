@@ -112,6 +112,18 @@ test("context uses commentary, or thinking when muted or silent, bound to sessio
   await lab.live.close();
 });
 
+test("trusted instructions use their own channel, also while the assistant is muted", async (t) => {
+  const lab = await fixture(t);
+  const { sessionId } = await lab.live.open({ sdp: "v=0\none" });
+  await lab.live.appendContext({ sessionId, text: "Camera sharing is on.", instructions: true });
+  await lab.live.stopSpeaking();
+  await lab.live.appendContext({ sessionId, text: "The camera is off.", instructions: true });
+  assert.deepEqual(lab.commands.map((event) => [event.type, event.content, event.delegation_id]), [
+    ["session.instructions.append", "Camera sharing is on.", null], ["session.instructions.append", "The camera is off.", null],
+  ]);
+  await lab.live.close();
+});
+
 test("concurrent creation performs one non-idempotent POST", async (t) => {
   const lab = await fixture(t);
   const first = lab.live.open({ sdp: "v=0\none" });
