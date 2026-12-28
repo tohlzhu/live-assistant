@@ -118,3 +118,11 @@ loopback HTTP 默认仅允许精确 Host/Origin；外部访问通过授权 SSH �
 - 新建时选择默认目录 `<workspace>/<harness>-work` 或自定义目录；自定义目录必须位于工作区或 `LIVE_ASSISTANT_ROOTS` 列出的根目录（含子目录）之内，按路径和真实路径两次检查。
 - 每个 tab 增加关闭按钮：终止进程（与顶部“终止进程”相同的确认流程）并把 session 标记为 `closed`，从界面与 Live 目录中移除。顶部“终止进程”保留，只终止不关闭。
 - 界面改为 Fluent 风格的浅色主题。DSH 不再作为 devDependency 安装，测试前用 `nvm use 22` 让已安装的 `dsh` 进入 PATH。
+
+## 第五轮修订（2026-12-24）：gpt-live-1.2 与摄像头视频
+
+本节取代上文中的 Live 模型：默认部署改为 `gpt-live-1.2`，图中的 WebRTC 媒体除音频外还承载摄像头视频。
+
+- **模型**：`gpt-live-1.2`（版本 2026-12-18）取代 `gpt-live-1` 成为默认；会话请求、client 委派和 Sideband 协议不变，仍可配置 `gpt-live-1` 部署。音色菜单增加 gpt-live-1.1 的 7 个音色。OpenAI 为 gpt-live-1.2 新增的 10 个音色和会话字段 `speech_eagerness` 不使用，因为 2026-12-24 核查时 Foundry 拒绝了它们。
+- **摄像头视频**：每次语音连接协商一个只发送的视频 transceiver，摄像头用 `replaceTrack` 独立于语音开关，因此弱网时可以只停视频而不中断对话，也不需要重新协商。画面从浏览器直连 Foundry，从不经过后端。未采用的方案：每次开关都重新协商（多一次经后端的 SDP 往返，对话中途出现新的失败状态）；经后端转发画面（延迟更高，后端会持有图像）。
+- **摄像头通知**：`/api/live/video` 让后端经串行上下文通道发送受信任的 `session.instructions.append`，告诉模型共享何时开始和停止，避免把过期画面当作当前视图描述。Live 指令把摄像头内容视为不可信数据，委派只依据用户说出的话。

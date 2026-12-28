@@ -27,7 +27,7 @@ flowchart LR
     DSH[dsh TUI]
   end
   UI <-->|HTTPS/WS + cookie| Server
-  UI <-->|WebRTC 音频| GPTLive[(Foundry gpt-live-1)]
+  UI <-->|WebRTC 音频 + 摄像头视频| GPTLive[(Foundry gpt-live-1.2)]
   Server --> Assistant --> Sessions
   Assistant <--> Live <-->|Sideband WS| GPTLive
   Assistant -->|Responses| Sol[(gpt-6.1-sol)]
@@ -43,14 +43,14 @@ flowchart LR
 | `server.mjs` | 精确 Host/Origin 校验、密码登录（内存 cookie，8 小时）、zod 校验的 JSON API、终端 WebSocket、静态资源（含本地 xterm，无 CDN）、状态广播 |
 | `sessions.mjs` | tmux session 生命周期、control-mode 观察器与快照、键盘拥有者、统一提案表、始终允许授权、hook socket、独立验收进程、持久化与恢复 |
 | `assistant.mjs` | 按语音助手语言（`zh-CN`/`en`）生成的 Live 指令、意图解释器（`gpt-6.1-sol` 结构化输出）、语音决策解析（“批准 N”“approve N”等）、向 Live 推送压缩后的终端进展 |
-| `live.mjs` | `FoundryLive`：WebRTC 会话创建、Sideband 控制流、转写与委派事件、上下文注入、用量记录、不确定创建的恢复 |
+| `live.mjs` | `FoundryLive`：WebRTC 会话创建、Sideband 控制流、转写与委派事件、上下文注入（commentary/thinking，以及摄像头通知用的受信任指令）、用量记录、不确定创建的恢复 |
 | `foundry.mjs` | `AzureCliCredential`（可指定订阅）、Foundry HTTPS 根端点校验、`createSpeech` TTS |
 | `harness.mjs` | shell/claude/codex/copilot/dsh 的启动命令（`defaultAdapters`）、Claude/Codex hook 参数、可选的 DSH 临时 token、继承环境（`harnessEnvironment`）与 PATH 查找（`findExecutable`） |
 | `hook.mjs` | CLI 调用的 PermissionRequest hook：经 `hook.sock` 等待用户决定，任何失败都静默退出，让原生提示接管 |
 | `keys.mjs` | 按键提案的解析与规范化（键名、Ctrl/Alt/Shift 组合、拒绝终端无法区分的组合）和逐步编码（tmux 键名或终端字节） |
 | `text.mjs` | `condense` / `DeltaMemory` 上下文压缩、`redact` 脱敏、`detectPrompt` 屏幕确认识别 |
 | `store.mjs` | 原子写 JSON（`.pending` + fsync + rename）、串行队列、追加式事件日志 |
-| `public/` | 浏览器端：登录、可关闭的 tab、新建对话框（工作目录）、xterm、提案卡片、语音（WebRTC）、朗读开关、独立验收表单、中英文界面语言（`i18n.js`，按浏览器选择，与语音语言分开）；Fluent 风格浅色主题 |
+| `public/` | 浏览器端：登录、可关闭的 tab、新建对话框（工作目录）、xterm、提案卡片、语音与摄像头（WebRTC）、朗读开关、独立验收表单、中英文界面语言（`i18n.js`，按浏览器选择，与语音语言分开）；Fluent 风格浅色主题 |
 
 ## 终端与 session
 
@@ -94,13 +94,13 @@ flowchart LR
 sequenceDiagram
   participant B as 浏览器
   participant S as 后端
-  participant L as gpt-live-1
+  participant L as gpt-live-1.2
   participant I as gpt-6.1-sol
-  B->>S: /api/live/open (SDP offer)
+  B->>S: /api/live/open（SDP offer：音频 + 只发送的视频）
   S->>L: POST /openai/v1/live/sessions（不重试）
   L-->>S: session id + SDP answer
   S->>L: Sideband WS attach
-  S-->>B: SDP answer（音频直连 Foundry）
+  S-->>B: SDP answer（音频和视频直连 Foundry）
   B->>S: /api/live/ready（媒体已连接）
   S->>L: thinking.append（session 目录 + 状态）
   L-->>S: 转写 / session.delegation.created
@@ -108,9 +108,12 @@ sequenceDiagram
   I-->>S: 一个结构化意图 JSON
   S->>S: 生成提案 N.
   S->>L: commentary/thinking.append（“N. 等待决定”）
+  B->>S: /api/live/video（摄像头开/关）
+  S->>L: instructions.append（摄像头通知）
 ```
 
 - **Live**（`live.mjs`）：创建 POST 不是幂等的，超时或无法解析的响应记为 `uncertain`，阻止自动重建；记录状态为 `closed / creating / active / uncertain`，保存在 `live.json`。后端重启时，已知 session ID 的活跃会话通过重新附着来关闭，而不是新建。上下文通过 commentary 通道注入；静音或 silent 时走 thinking 通道。Live 按收到的音频时间线注入 append，只在 WebRTC 音频流动后才回执（不发包的空闲连接永远完成不了），所以 `/api/live/open` 只返回 SDP answer、不注入任何内容；页面在连接变为 `connected` 后调用 `/api/live/ready`，此时才发送 session 目录、状态和当前会话。Provider 的 `error` 事件不带命令 ID，控制命令串行发送，所以它只让正在等待回执的那条命令失败，并连同 code 和命令类型发布；没有在途命令时只报告、不让任何东西失败。关闭会放弃待回执的 append（其调用方会得知结果未知），provider 随后在 `session.closed` 之前报告 `context_injection_incomplete`，这是预期行为，既不让关闭失败，也不记为会话错误。用户话轮（utterance）在委派后另起；转写时间戳单调前进时，停顿 ≥1.5 秒也另起；没有时间戳或时间基准回退（每段从 0 计）时，改以委派和助手回复为边界。utteranceId 单调递增，压缩和重连都不复用。用量按 UTC 月份记录秒数和连接次数，只用于显示，没有上限；跨月会话只计入开始的月份。
+- **摄像头视频**：页面的 offer 总是带一个只发送的视频 transceiver，因此每次语音连接都能不重新协商就共享视频；摄像头本身只在用户打开开关时启用（`replaceTrack(track)`），关闭或切换摄像头时替换轨道（`replaceTrack(null)` 停止发帧）。Foundry 以 H.264 应答，或只拒绝视频这一行（端口 0，例如浏览器不支持 H.264 时），页面只在 transceiver 的 `currentDirection` 为 `sendonly` 时启用开关。画面从浏览器直连 Foundry：后端从不经手，client 委派下委派和事件也不携带画面。`/api/live/video {on}`（没有活跃的非试听对话时返回 409）经同一条串行上下文通道发送一条受信任的 `session.instructions.append`（`delegation_id: null`）：开始时让模型用新画面描述当前视图；停止时把之前的图像视为历史、被问到时说没有实时画面；两者都要求“不要宣布这个变化”。Live 指令把摄像头内容视为不可信数据，只允许为用户说出的请求委派。会话不设置 `speech_eagerness`：2026-12-24 核查时 Foundry 以 `unknown_parameter` 拒绝该字段。
 - **解释器**：意图模型（默认 `gpt-6.1-sol`，`reasoning.effort` 默认 `low`）的 Responses 请求，无工具、严格 JSON schema，意图类型为 `new/input/append/modify/continue/keys/verify/status/cancel/close/focus/wait/pause/clarify`，`keys` 意图带有序的 `steps`（按键或不回车的文本）。它只生成提案，不执行。输入除对话（语音委派为最近对话，“交给助手”为输入框原文）外，还有全部 session 摘要、`running`（可接收输入的 session：id、名称、备注、harness）、待决提案和 `focused`（页面当前 session，未点名时后续输入发给它）。缺目标 session 或输入文本的 `input/append/modify/continue` 意图在后端转为 `clarify`，说明缺哪一项；输入文本末尾的换行被去掉（送达时追加 Enter），含其他不可见控制字符的输入转为 `clarify`，要求说出键名；`keys` 只在用户明确说出键名时产生，只描述效果（“退出 vim”“中断它”）时澄清要按哪些键，缺目标、缺按键或终端无法区分的组合键（Ctrl+Enter、Shift+Esc、Ctrl+Shift+字母等）同样转为 `clarify`。输入框请求的澄清显示在页面报错栏，连着语音时也告诉 Live。每次解释在 `events.jsonl` 记一条 `assistant-intent`（意图类型、目标 ID、文本长度、按键步数、对应的 delegationId 和解释耗时 `latencyMs`，不记文本和按键）；解释失败记 `assistant-intent-failed`（delegationId、耗时），原因在 `assistant-error`。请求在 session 队列之外进行，不阻塞语音。用量写入 `interpreter-usage.json`。
 - **语音诊断**：每次委派记 `delegation-received`（delegationId、utteranceId、文本长度）。不交给解释器的委派记 `delegation-dropped` 及原因：`preview`（语音预览）、`seen`（重复 ID）、`handled-utterance`（客户端已直接处理过同一句话）；后一种仍以 context 应答该 delegation。没生效的语音决定记 `voice-decision-missed`（编号、提案 ID、原因：`missing`、`appeared-later`、`ambiguous`、`changed`、`decide-failed` 或提案当时的状态），并告知 Live，不抛出。Provider 错误记 `live-error`（code、经 `redact` 的 provider 说明、当时等待回执的命令）；页面错误栏显示 code 和说明。`user-approved` / `user-rejected` 带 `source`（`button` 或 `voice`）。用户和助手的转写片段、委派边界按到达顺序写入 `live-transcript.jsonl`（逐段 `redact`，含时间戳、utteranceId 和 afterInput，委派只记文本长度），超过 4 MiB 时轮转为 `.1`，只保存在本机，用于复盘没生效的语音请求。
 - **TTS**：`/api/speech` 调用 `/openai/v1/audio/speech`（默认 `gpt-4o-mini-tts`），前端勾选“朗读待确认提醒”后朗读新卡片。
@@ -120,7 +123,7 @@ sequenceDiagram
 
 | 用途 | 部署 | 配置 |
 |---|---|---|
-| 实时语音 | `gpt-live-1`，音色 `marin` | 资源 `FOUNDRY_LIVE_ENDPOINT`；`FOUNDRY_LIVE_DEPLOYMENT`、`FOUNDRY_LIVE_VOICE` 可覆盖 |
+| 实时语音与摄像头视频 | `gpt-live-1.2`，音色 `marin` | 资源 `FOUNDRY_LIVE_ENDPOINT`；`FOUNDRY_LIVE_DEPLOYMENT`、`FOUNDRY_LIVE_VOICE` 可覆盖 |
 | 意图解释 | `gpt-6.1-sol`，思考强度 `low` | 资源 `FOUNDRY_INTENT_ENDPOINT`；`FOUNDRY_INTENT_DEPLOYMENT`（仅 `gpt-` 部署）、`FOUNDRY_INTENT_EFFORT` 可覆盖 |
 | 朗读 | `gpt-4o-mini-tts`，音色 `alloy` | 资源 `FOUNDRY_TTS_ENDPOINT`；`FOUNDRY_TTS_DEPLOYMENT`、`FOUNDRY_TTS_VOICE` 可覆盖 |
 

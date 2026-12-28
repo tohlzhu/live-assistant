@@ -3,6 +3,8 @@
 const $ = (id) => document.getElementById(id);
 let focusOnAttach = null, ws, terminal, fit, focused = localStorage.getItem("live-focus"), owner = false, current, snapshotReady = false, lastSize = "", attached = null, attaching = false, pendingOutput = [];
 let pc, stream, muted = false, micMuted = false, connecting = false, previewing = false;
+// Camera: `video` is the send-only transceiver negotiated with the voice connection, `camera` the track it shares.
+let video = null, videoReady = false, camera = null, cameraBusy = false, cameras = 0, cameraNotices = Promise.resolve();
 let seenProposals = null, speechQueue = Promise.resolve(), verifying = null, dismissed = null, held = false, errorSource = null, focusRequest = 0;
 // Returning to the login form: Firefox rejects this page's pending requests as soon as that navigation starts (e.g. the
 // logout reply when the socket's 1008 close arrives first), so errors after it would flash just before the page goes.
@@ -677,7 +679,7 @@ async function offer(peer) {
   });
   return peer.localDescription.sdp;
 }
-// One connect/disconnect toggle plus two switches; every label says the current state, not the next action.
+// One connect/disconnect toggle plus three switches; every label says the current state, not the next action.
 // A provider session that is not confirmed closed blocks reconnecting, so the toggle offers to close it in any state.
 function unsettled(live) {
   return ["connecting", "active", "degraded", "closing"].includes(live?.state) || (live?.state !== "disabled" && live?.closeConfirmed === false);
@@ -696,17 +698,57 @@ function voiceControls() {
   connect.textContent = t(connecting ? "voice.connecting" : live.state === "closing" ? "voice.closing" : linked ? "voice.disconnect" : "voice.connect");
   connect.classList.toggle("primary", !linked && !connecting);
   connect.classList.toggle("connected", linked && !connecting);
-  for (const [id, on, label] of [["mic", !micMuted, "voice.mic"], ["mute", !muted, "voice.sound"]]) {
+  for (const [id, on, label] of [["mic", !micMuted, "voice.mic"], ["mute", !muted, "voice.sound"], ["camera", Boolean(camera), "voice.camera"]]) {
     $(id).disabled = !pc || connecting;
     $(id).setAttribute("aria-checked", String(on));
     $(id).textContent = t("voice.switch", { label: t(label), state: t(on ? "switch.on" : "switch.off") });
   }
+  // Without a negotiated video channel (no H.264 in this browser, or the deployment declined video) only voice works.
+  if (!videoReady || cameraBusy) $("camera").disabled = true;
+  $("camera").title = t(pc && !connecting && !videoReady ? "voice.cameraUnavailable" : "voice.cameraTitle");
+  $("camera-view").hidden = !camera;
+  $("camera-flip").hidden = cameras < 2;
+  $("camera-flip").disabled = cameraBusy;
   settingsVoices();
+}
+// Phones start with the rear camera to show the surroundings; "detail" keeps text legible when bandwidth drops.
+async function openCamera(deviceId) {
+  const media = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+    ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "environment" } }),
+    width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15 },
+  } });
+  const [track] = media.getVideoTracks();
+  track.contentHint = "detail";
+  return track;
+}
+function useCamera(track) {
+  camera = track;
+  $("camera-preview").srcObject = new MediaStream([track]);
+  // The browser ends the track when the permission is revoked or the camera goes away.
+  track.onended = () => { if (camera === track) void stopCamera().catch(fail); };
+}
+// Notices reach the backend in the order the switch changed; a failed one is shown but does not change what is shared.
+function reportCamera(on) {
+  cameraNotices = cameraNotices.then(() => api("live/video", { on })).catch(fail);
+}
+// Frames stop at once; then the model is told that what it saw before is no longer the current view.
+async function stopCamera() {
+  const track = camera;
+  if (!track) return;
+  camera = null; cameras = 0; track.stop(); $("camera-preview").srcObject = null; voiceControls();
+  await video?.sender.replaceTrack(null).catch(() => {});
+  if (video) reportCamera(false);
+}
+// Sharing ends with the connection; the closed session needs no notice.
+function closeCamera() {
+  camera?.stop();
+  video = null; videoReady = false; camera = null; cameras = 0;
+  $("camera-preview").srcObject = null;
 }
 async function disconnect() {
   try { await api("live/close", {}); }
   finally {
-    pc?.close(); stream?.getTracks().forEach((track) => track.stop());
+    pc?.close(); stream?.getTracks().forEach((track) => track.stop()); closeCamera();
     $("audio").srcObject = null;
     pc = null; stream = null; connecting = false;
     muted = false; micMuted = false; $("audio").muted = false;
@@ -720,6 +762,9 @@ $("connect").onclick = action(async () => {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
     pc = new RTCPeerConnection(); for (const track of stream.getTracks()) pc.addTrack(track, stream);
+    // Video is negotiated now, but the camera opens only when switched on, so sharing starts, stops and changes camera
+    // without renegotiation. A deployment or browser without H.264 video rejects only this channel.
+    video = pc.addTransceiver("video", { direction: "sendonly" });
     pc.ontrack = async ({ streams }) => {
       $("audio").srcObject = streams[0];
       try { await $("audio").play(); } catch { $("play").hidden = false; }
@@ -727,6 +772,7 @@ $("connect").onclick = action(async () => {
     pc.onconnectionstatechange = () => { if (pc?.connectionState === "failed") fail(new Error(t("media.failed"))); };
     const result = await api("live/open", { sdp: await offer(pc) });
     await pc.setRemoteDescription({ type: "answer", sdp: result.sdp });
+    videoReady = video.currentDirection === "sendonly";
     // Live accepts the assistant's context only once media flows, so the backend sends it after the connection is up.
     await until(() => pc?.connectionState === "connected", 15000, t("media.timeout"));
     await api("live/ready", {});
@@ -734,7 +780,7 @@ $("connect").onclick = action(async () => {
     muted = false; micMuted = false; $("audio").muted = false;
     await api("live/mute", { muted: false });
   } catch (error) {
-    pc?.close(); stream?.getTracks().forEach((track) => track.stop()); pc = null; stream = null;
+    pc?.close(); stream?.getTracks().forEach((track) => track.stop()); closeCamera(); pc = null; stream = null;
     throw error;
   } finally { connecting = false; voiceControls(); }
 });
@@ -744,6 +790,44 @@ $("mute").onclick = action(async () => {
   catch (error) { muted = !muted; $("audio").muted = muted; voiceControls(); throw error; }
 });
 $("mic").onclick = action(() => { micMuted = !micMuted; stream?.getAudioTracks().forEach((track) => { track.enabled = !micMuted; }); voiceControls(); });
+// The camera is independent of the microphone and the voice: turning it off keeps talking, for example on a weak network.
+$("camera").onclick = action(async () => {
+  if (cameraBusy) return;
+  if (camera) { await stopCamera(); return; }
+  const transceiver = video;
+  cameraBusy = true; voiceControls();
+  try {
+    const track = await openCamera().catch((error) => { throw new Error(t("camera.failed", { error: error.message })); });
+    // The call may have ended while the permission prompt was open.
+    if (transceiver !== video) { track.stop(); return; }
+    try { await transceiver.sender.replaceTrack(track); }
+    catch (error) { track.stop(); throw new Error(t("camera.failed", { error: error.message })); }
+    useCamera(track);
+    reportCamera(true);
+    cameras = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput").length;
+  } finally { cameraBusy = false; voiceControls(); }
+});
+// Moves to the next camera on the same sender. Phones often cannot open two cameras at once, so the current one stops
+// first; if the next one cannot open, sharing turns off.
+$("camera-flip").onclick = action(async () => {
+  if (!camera || cameraBusy) return;
+  const transceiver = video, previous = camera;
+  cameraBusy = true; voiceControls();
+  let track;
+  try {
+    const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput");
+    const next = inputs[(inputs.findIndex((device) => device.deviceId === previous.getSettings().deviceId) + 1) % inputs.length];
+    previous.onended = null; previous.stop();
+    track = await openCamera(next.deviceId);
+    if (transceiver !== video || camera !== previous) { track.stop(); return; }
+    await transceiver.sender.replaceTrack(track);
+    useCamera(track);
+  } catch (error) {
+    track?.stop();
+    if (camera === previous) await stopCamera();
+    throw new Error(t("camera.failed", { error: error.message }));
+  } finally { cameraBusy = false; voiceControls(); }
+});
 $("play").onclick = action(async () => { await $("audio").play(); $("play").hidden = true; });
 // Settings: every value except the password; the backend validates, stores and applies them at once.
 const settingsForm = $("settings-form");

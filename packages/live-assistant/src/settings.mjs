@@ -5,10 +5,13 @@ import { intentDeployment, intentEffort } from "./assistant.mjs";
 import { foundryOrigin } from "./foundry.mjs";
 
 // Built-in voices published for GPT-Live (audio.output.voice) and for the speech API; the page offers them in a
-// menu, and a stored custom voice ID (voice_...) is kept as an extra option.
+// menu, and a stored custom voice ID (voice_...) is kept as an extra option. The last seven arrived with gpt-live-1.1.
+// The ten voices OpenAI added for gpt-live-1.2 (tanyang, bailin, senda, lino, yaz, orkun, sandeul, aabha, yomna, nader)
+// are not offered: Foundry rejected them as "Invalid voice" when checked on 2026-12-24.
 export const liveVoices = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse",
   "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder",
-  "nuri", "juni", "flitz", "brise", "sillage", "nira", "harema", "shida", "noeul"];
+  "nuri", "juni", "flitz", "brise", "sillage", "nira", "harema", "shida", "noeul",
+  "calandria", "compas", "destello", "halo", "hornero", "luciernaga", "pearl"];
 export const ttsVoices = ["alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer", "verse", "marin", "cedar"];
 
 const name = z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/, "Use a deployment name of letters, digits, '.', '_' or '-'");

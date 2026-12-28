@@ -22,7 +22,7 @@ const app = await startAssistant({
   foundry: {
     subscription: process.env.AZURE_SUBSCRIPTION_NAME ?? "",
     liveEndpoint: process.env.FOUNDRY_LIVE_ENDPOINT ?? "",
-    deployment: process.env.FOUNDRY_LIVE_DEPLOYMENT ?? "gpt-live-1", voice: process.env.FOUNDRY_LIVE_VOICE ?? "marin",
+    deployment: process.env.FOUNDRY_LIVE_DEPLOYMENT ?? "gpt-live-1.2", voice: process.env.FOUNDRY_LIVE_VOICE ?? "marin",
     ttsEndpoint: process.env.FOUNDRY_TTS_ENDPOINT ?? "",
     ttsDeployment: process.env.FOUNDRY_TTS_DEPLOYMENT ?? "gpt-4o-mini-tts", ttsVoice: process.env.FOUNDRY_TTS_VOICE ?? "alloy",
     intentEndpoint: process.env.FOUNDRY_INTENT_ENDPOINT ?? "",

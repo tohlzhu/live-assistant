@@ -42,6 +42,7 @@ const schemas = {
   "/api/settings": z.strictObject({ values: settingsPatch }),
   "/api/live/close": z.strictObject({}),
   "/api/live/mute": z.strictObject({ muted: z.boolean() }),
+  "/api/live/video": z.strictObject({ on: z.boolean() }),
 };
 
 export async function startAssistant(options = {}) {
@@ -71,7 +72,7 @@ async function serve({
   const settings = new Settings(directory, {
     voiceLanguage,
     subscription: foundry.subscription ?? "",
-    liveEndpoint: foundry.liveEndpoint ?? "", liveDeployment: foundry.deployment ?? "gpt-live-1", liveVoice: foundry.voice ?? "marin",
+    liveEndpoint: foundry.liveEndpoint ?? "", liveDeployment: foundry.deployment ?? "gpt-live-1.2", liveVoice: foundry.voice ?? "marin",
     ttsEndpoint: foundry.ttsEndpoint ?? "", ttsDeployment: foundry.ttsDeployment ?? "gpt-4o-mini-tts", ttsVoice: foundry.ttsVoice ?? "alloy",
     intentEndpoint: foundry.intentEndpoint ?? "", intentDeployment: foundry.intentDeployment ?? "gpt-6.1-sol", intentEffort: foundry.intentEffort ?? "low",
     workspace: resolve(workspace), roots: roots.map((path) => resolve(path)),
@@ -362,6 +363,8 @@ async function serve({
         case "/api/settings": await configure(data.values); result = settings.view(); break;
         case "/api/live/close": if (live) await live.close(); break;
         case "/api/live/mute": if (live) await (data.muted ? live.stopSpeaking() : live.resumeSpeaking()); break;
+        // The page started or stopped sending camera video on its connection; the model is told how to treat the frames.
+        case "/api/live/video": await assistant.camera(data.on); break;
       }
       json(response, 200, result);
       broadcastState();

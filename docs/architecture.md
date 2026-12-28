@@ -27,7 +27,7 @@ flowchart LR
     DSH[dsh TUI]
   end
   UI <-->|HTTPS/WS + cookie| Server
-  UI <-->|WebRTC audio| GPTLive[(Foundry gpt-live-1)]
+  UI <-->|WebRTC audio + camera video| GPTLive[(Foundry gpt-live-1.2)]
   Server --> Assistant --> Sessions
   Assistant <--> Live <-->|Sideband WS| GPTLive
   Assistant -->|Responses| Sol[(gpt-6.1-sol)]
@@ -43,14 +43,14 @@ flowchart LR
 | `server.mjs` | Exact Host/Origin validation, password login (in-memory cookie, 8 hours), zod-validated JSON API, terminal WebSocket, static assets (including a local xterm, no CDN), state broadcast |
 | `sessions.mjs` | tmux session lifecycle, control-mode observers and snapshots, keyboard owner, unified proposal table, always-allow grants, hook socket, independent verification processes, persistence and recovery |
 | `assistant.mjs` | Live instructions in the voice assistant's language (`zh-CN`/`en`), intent interpreter (`gpt-6.1-sol` structured output), voice decision parsing (“批准 N” / “approve N”, etc.), pushing condensed terminal progress to Live |
-| `live.mjs` | `FoundryLive`: WebRTC session creation, Sideband control stream, transcription and delegation events, context injection, usage recording, recovery from uncertain creation |
+| `live.mjs` | `FoundryLive`: WebRTC session creation, Sideband control stream, transcription and delegation events, context injection (commentary/thinking, and trusted instructions for camera notices), usage recording, recovery from uncertain creation |
 | `foundry.mjs` | `AzureCliCredential` (a subscription can be specified), Foundry HTTPS root endpoint validation, `createSpeech` TTS |
 | `harness.mjs` | Launch commands for shell/claude/codex/copilot/dsh (`defaultAdapters`), Claude/Codex hook arguments, optional temporary DSH token, inherited environment (`harnessEnvironment`) and PATH lookup (`findExecutable`) |
 | `hook.mjs` | PermissionRequest hook invoked by the CLI: waits for the user's decision over `hook.sock`; on any failure it exits silently so the native prompt takes over |
 | `keys.mjs` | Parsing and normalization of key proposals (key names, Ctrl/Alt/Shift combinations, rejecting combinations the terminal cannot distinguish) and step-by-step encoding (tmux key names or terminal bytes) |
 | `text.mjs` | `condense` / `DeltaMemory` context condensing, `redact` redaction, `detectPrompt` on-screen confirmation detection |
 | `store.mjs` | Atomic JSON writes (`.pending` + fsync + rename), serial queue, append-only event log |
-| `public/` | Browser side: login, closable tabs, new-session dialog (working directory), xterm, proposal cards, voice (WebRTC), read-aloud toggle, independent verification form, Chinese/English display language (`i18n.js`, chosen per browser and separate from the voice language); Fluent-style light theme |
+| `public/` | Browser side: login, closable tabs, new-session dialog (working directory), xterm, proposal cards, voice and camera (WebRTC), read-aloud toggle, independent verification form, Chinese/English display language (`i18n.js`, chosen per browser and separate from the voice language); Fluent-style light theme |
 
 ## Terminals and sessions
 
@@ -94,13 +94,13 @@ Every action that needs a human decision is a row in the same proposal table, wi
 sequenceDiagram
   participant B as Browser
   participant S as Backend
-  participant L as gpt-live-1
+  participant L as gpt-live-1.2
   participant I as gpt-6.1-sol
-  B->>S: /api/live/open (SDP offer)
+  B->>S: /api/live/open (SDP offer: audio + send-only video)
   S->>L: POST /openai/v1/live/sessions (no retry)
   L-->>S: session id + SDP answer
   S->>L: Sideband WS attach
-  S-->>B: SDP answer (audio goes directly to Foundry)
+  S-->>B: SDP answer (audio and video go directly to Foundry)
   B->>S: /api/live/ready (media connected)
   S->>L: thinking.append (session catalog + status)
   L-->>S: transcription / session.delegation.created
@@ -108,9 +108,12 @@ sequenceDiagram
   I-->>S: one structured intent JSON
   S->>S: create proposal N.
   S->>L: commentary/thinking.append (“N. awaiting decision”)
+  B->>S: /api/live/video (camera on/off)
+  S->>L: instructions.append (camera notice)
 ```
 
 - **Live** (`live.mjs`): the creation POST is not idempotent; a timeout or an unparseable response is recorded as `uncertain`, which blocks automatic re-creation; the recorded state is `closed / creating / active / uncertain`, saved in `live.json`. When the backend restarts, an active session with a known session ID is closed by reattaching to it rather than by creating a new one. Context is injected through the commentary channel; when muted or silent it goes through the thinking channel. Live injects an append on the audio timeline it receives and acknowledges it only once WebRTC audio is flowing (an idle connection sending no packets never completes it), so `/api/live/open` returns the SDP answer without injecting anything; the page calls `/api/live/ready` once the connection is `connected`, and only then are the session catalog, status and focused session sent. Provider `error` events carry no command ID, and control commands are sent serially, so such an event fails only the command currently awaiting an acknowledgment, and is published together with the code and the command type; when no command is in flight it is only reported and nothing fails. Closing abandons pending appends (their callers are told the outcome is unknown); the provider then reports `context_injection_incomplete` before `session.closed`, which is expected and neither fails the close nor counts as a session error. A new user utterance starts after each delegation; when transcription timestamps advance monotonically, a pause of ≥1.5 seconds also starts a new one; when there are no timestamps or the time base goes backwards (each segment counting from 0), delegations and assistant replies are used as the boundaries instead. utteranceId increases monotonically and is not reused across condensing or reconnects. Usage is recorded per UTC month as seconds and connection count, for display only, with no cap; a session that spans months counts only toward the month in which it started.
+- **Camera video**: the page's offer always carries a send-only video transceiver, so every voice connection can share video without renegotiation; the camera itself opens only when the user switches it on (`replaceTrack(track)`), and switching off or changing camera replaces the track (`replaceTrack(null)` stops the frames). Foundry answers with H.264 or rejects only the video line (port 0, for example for a browser without H.264), and the page enables the switch only when the transceiver's `currentDirection` is `sendonly`. Frames go from the browser straight to Foundry: the backend never sees them, and with client delegation neither delegations nor events carry them. `/api/live/video {on}` (409 without an active, non-preview conversation) sends one trusted `session.instructions.append` with `delegation_id: null` through the same serial context lane: on start, use new frames for the current view; on stop, treat earlier images as history and say there is no live view; both "Don't announce this change". The Live instructions treat camera content as untrusted data and allow delegation only for what the user says. The session does not set `speech_eagerness`: Foundry rejected it as `unknown_parameter` when checked on 2026-12-24.
 - **Intent interpreter**: a Responses request to the intent model (default `gpt-6.1-sol`, `reasoning.effort` default `low`), with no tools and a strict JSON schema; the intent types are `new/input/append/modify/continue/keys/verify/status/cancel/close/focus/wait/pause/clarify`, and a `keys` intent carries ordered `steps` (keys, or text without Enter). It only generates proposals and does not execute anything. Besides the conversation (for voice delegations, the recent conversation; for “Hand off to assistant” (`交给助手`), the raw text of the input box), its input includes summaries of all sessions, `running` (sessions that can accept input: id, name, note, harness), the pending proposals and `focused` (the page's current session, which receives follow-up input when no session is named). An `input/append/modify/continue` intent that lacks a target session or input text is converted to `clarify` by the backend, stating which one is missing; a trailing newline in the input text is stripped (Enter is appended on delivery), and input containing other invisible control characters is converted to `clarify`, asking for the key names to be said; `keys` is produced only when the user explicitly names the keys, and when the user only describes the effect (“quit vim” (`退出 vim`), “interrupt it” (`中断它`)) it asks which keys to press; a missing target, missing keys, or key combinations the terminal cannot distinguish (Ctrl+Enter, Shift+Esc, Ctrl+Shift+letter, etc.) are likewise converted to `clarify`. Clarifications for input-box requests are shown in the page's error bar, and Live is also told when voice is connected. Each interpretation logs one `assistant-intent` in `events.jsonl` (intent type, target ID, text length, number of key steps, the corresponding delegationId and the interpretation time `latencyMs`; no text or keys are recorded); a failed interpretation logs `assistant-intent-failed` (delegationId, elapsed time), with the reason in `assistant-error`. The request runs outside the session queue and does not block voice. Usage is written to `interpreter-usage.json`.
 - **Voice diagnostics**: every delegation logs `delegation-received` (delegationId, utteranceId, text length). A delegation that is not passed to the interpreter logs `delegation-dropped` with a reason: `preview` (voice preview), `seen` (duplicate ID), `handled-utterance` (the client has already handled the same utterance directly); in the last case the delegation is still answered with context. A voice decision that did not take effect logs `voice-decision-missed` (number, proposal ID, reason: `missing`, `appeared-later`, `ambiguous`, `changed`, `decide-failed`, or the proposal's status at the time), and Live is informed; nothing is thrown. Provider errors log `live-error` (code, the provider's redacted message, the command that was awaiting an acknowledgment at the time); the page's error bar shows the code and the message. `user-approved` / `user-rejected` carry `source` (`button` or `voice`). User and assistant transcript segments and delegation boundaries are written in arrival order to `live-transcript.jsonl` (each segment passed through `redact`, with timestamp, utteranceId and afterInput; delegations record only the text length); beyond 4 MiB it is rotated to `.1`. It is kept only on the local machine and is used to review voice requests that did not take effect.
 - **TTS**: `/api/speech` calls `/openai/v1/audio/speech` (default `gpt-4o-mini-tts`); once “Read pending confirmations aloud” (`朗读待确认提醒`) is checked in the frontend, new cards are read aloud.
@@ -120,7 +123,7 @@ The assistant's own models:
 
 | Purpose | Deployment | Configuration |
 |---|---|---|
-| Live voice | `gpt-live-1`, voice `marin` | Resource `FOUNDRY_LIVE_ENDPOINT`; can be overridden with `FOUNDRY_LIVE_DEPLOYMENT`, `FOUNDRY_LIVE_VOICE` |
+| Live voice and camera video | `gpt-live-1.2`, voice `marin` | Resource `FOUNDRY_LIVE_ENDPOINT`; can be overridden with `FOUNDRY_LIVE_DEPLOYMENT`, `FOUNDRY_LIVE_VOICE` |
 | Intent interpreter | `gpt-6.1-sol`, reasoning effort `low` | Resource `FOUNDRY_INTENT_ENDPOINT`; can be overridden with `FOUNDRY_INTENT_DEPLOYMENT` (`gpt-` deployments only), `FOUNDRY_INTENT_EFFORT` |
 | Read-aloud | `gpt-4o-mini-tts`, voice `alloy` | Resource `FOUNDRY_TTS_ENDPOINT`; can be overridden with `FOUNDRY_TTS_DEPLOYMENT`, `FOUNDRY_TTS_VOICE` |
 
